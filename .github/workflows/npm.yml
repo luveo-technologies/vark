@@ -131,24 +131,27 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm pack:local
       - name: Publish both packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_DIST_TAG: ${{ inputs.dist_tag || (github.ref_name == 'beta' && 'beta' || 'latest') }}
         run: |
           set -euo pipefail
+          npm whoami
 
           publish_package() {
             package_dir="$1"
+            tarball_prefix="$2"
             package_name="$(node -p "require('./${package_dir}/package.json').name")"
             package_version="$(node -p "require('./${package_dir}/package.json').version")"
             if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
               echo "${package_name}@${package_version} is already published; setting dist-tag ${NPM_DIST_TAG}"
               npm dist-tag add "${package_name}@${package_version}" "$NPM_DIST_TAG"
             else
-              pnpm --filter "$package_name" publish --provenance --access public --no-git-checks --tag "$NPM_DIST_TAG"
+              npm publish "./local-pack/${tarball_prefix}-${package_version}.tgz" --provenance --access public --tag "$NPM_DIST_TAG"
             fi
           }
 
-          publish_package packages/core
-          publish_package packages/mcp
+          publish_package packages/core luveo-tech-vark
+          publish_package packages/mcp luveo-tech-vark-mcp
