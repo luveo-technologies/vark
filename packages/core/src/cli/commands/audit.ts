@@ -32,7 +32,7 @@ export async function runAuditVerify(
   logPath: string,
 ): Promise<VerifyResult> {
   const resolvedPath = resolve(logPath);
-  const entries = await loadAuditLog(resolvedPath);
+  const entries = await loadAuditLog(resolvedPath, false);
 
   if (entries.length === 0) {
     return {
@@ -47,7 +47,7 @@ export async function runAuditVerify(
   return verifyChain(entries, key);
 }
 
-async function loadAuditLog(filePath: string): Promise<AuditLogEntry[]> {
+async function loadAuditLog(filePath: string, sortBySeq = true): Promise<AuditLogEntry[]> {
   const content = await readFile(filePath, 'utf8');
   const ext = extname(filePath).toLowerCase();
 
@@ -71,7 +71,7 @@ async function loadAuditLog(filePath: string): Promise<AuditLogEntry[]> {
     entries = lines.map((line) => JSON.parse(line));
   }
 
-  entries.sort((a, b) => a.seq - b.seq);
+  if (sortBySeq) entries.sort((a, b) => a.seq - b.seq);
   return entries;
 }
 
