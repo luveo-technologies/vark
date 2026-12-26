@@ -103,6 +103,17 @@ npm install ../Vark/local-pack/luveo-tech-vark-0.2.0-beta.2.tgz \
 (Inside this monorepo no packing is needed — `pnpm install` links the
 packages via `workspace:*`.)
 
+## Publish to npm
+
+The **Publish npm packages** workflow runs after a GitHub release is published,
+or manually through **Actions → Publish npm packages → Run workflow**. It checks
+the workspace, builds both packages, runs the tests and production audit, then
+publishes `@luveo-tech/vark` before `@luveo-tech/vark-mcp` with npm provenance.
+
+Add an npm automation token with publish access to both packages as a GitHub
+repository Actions secret named **`NPM_TOKEN`**. Do not commit the token. The
+workflow passes it to npm as `NODE_AUTH_TOKEN`.
+
 ## CLI
 
 The `vark` binary ships inside `@luveo-tech/vark`. Install it globally,
