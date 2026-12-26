@@ -478,6 +478,32 @@ function csvCell(value: unknown): string {
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+export interface AuditExportFilter {
+  /** Exact session ID. */
+  session?: string;
+  /** Decision or refusal gate; matching is case-insensitive. */
+  decision?: string;
+  /** Inclusive sequence lower bound. */
+  from?: number;
+  /** Inclusive sequence upper bound. */
+  to?: number;
+}
+
+/** Select audit records without changing their original order. */
+export function filterAuditEntries(
+  entries: AuditEntry[],
+  filter: AuditExportFilter = {},
+): AuditEntry[] {
+  const decision = filter.decision?.toUpperCase();
+  return entries.filter(
+    (entry) =>
+      (filter.session === undefined || entry.sessionId === filter.session) &&
+      (decision === undefined || entry.decision === decision) &&
+      (filter.from === undefined || entry.seq >= filter.from) &&
+      (filter.to === undefined || entry.seq <= filter.to),
+  );
+}
+
 export function exportAudit(entries: AuditEntry[], format: ExportFormat): string {
   if (format === 'json') {
     return JSON.stringify(entries, null, 2);
