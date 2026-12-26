@@ -8,7 +8,7 @@
 import { appendFile, readFile, watch } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import type { AuditEntry } from '../../types.js';
-import { stableStringify } from '../../audit-logger.js';
+import { hashesEqual, stableStringify } from '../../audit-logger.js';
 import { createHash, createHmac } from 'node:crypto';
 import { checkAuditAnchors, createAuditAnchor } from '../../audit-anchor.js';
 import type { AnchorCheckResult, AuditAnchor } from '../../audit-anchor.js';
@@ -106,7 +106,7 @@ function verifyChain(entries: AuditLogEntry[], key?: string | Uint8Array): Verif
     }
 
     // Check prevHash
-    if (entry.prevHash !== prevHash) {
+    if (!hashesEqual(entry.prevHash, prevHash)) {
       return {
         valid: false,
         totalRecords: entries.length,
@@ -120,7 +120,7 @@ function verifyChain(entries: AuditLogEntry[], key?: string | Uint8Array): Verif
     const { hash, prevHash: _, ...entryBody } = entry;
     const computedHash = computeEntryHash(entryBody, prevHash, key);
 
-    if (computedHash !== entry.hash) {
+    if (!hashesEqual(computedHash, entry.hash)) {
       return {
         valid: false,
         totalRecords: entries.length,
