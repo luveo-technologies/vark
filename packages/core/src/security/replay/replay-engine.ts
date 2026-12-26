@@ -48,7 +48,10 @@ export interface ReplayConfig {
   captureEnv?: boolean;
   /** Whether to capture mock calls. @default true */
   captureMocks?: boolean;
-  /** Maximum number of replays to store. @default 1000 */
+  /**
+   * Maximum number of replays to store. Oldest records are evicted from both
+   * the global and per-session indexes. @default 1000
+   */
   maxReplays?: number;
   /** Custom random seed generator. */
   randomSeed?: () => number;
@@ -95,10 +98,12 @@ export class ReplayEngine {
     sessionIds.push(replayId);
     this.#sessionReplays.set(context.sessionId, sessionIds);
 
-    // Enforce max replays limit.
-    if (this.#replays.size > this.#config.maxReplays) {
+    // Enforce max replays limit through the same removal path as an explicit
+    // delete so the per-session index cannot retain evicted IDs.
+    while (this.#replays.size > this.#config.maxReplays) {
       const oldest = this.#replays.keys().next().value;
-      if (oldest) this.#replays.delete(oldest);
+      if (oldest === undefined) break;
+      this.deleteReplay(oldest);
     }
 
     return replay;
@@ -140,6 +145,7 @@ export class ReplayEngine {
     if (sessionIds) {
       const idx = sessionIds.indexOf(replayId);
       if (idx >= 0) sessionIds.splice(idx, 1);
+      if (sessionIds.length === 0) this.#sessionReplays.delete(replay.sessionId);
     }
     return true;
   }
