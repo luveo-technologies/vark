@@ -16,7 +16,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         include:
           - node-version: 22
-            os: macos-latest
+            os: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       # pnpm version is read from the root `packageManager` field

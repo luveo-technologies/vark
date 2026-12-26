@@ -40,7 +40,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         include:
           - node-version: 22
-            os: macos-latest
+            # Use the Intel pool while ARM64 hosted runners are capacity-limited.
+            os: macos-26-intel
     steps:
       - uses: actions/checkout@v7.0.1
         with:
