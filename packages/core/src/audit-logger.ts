@@ -12,12 +12,20 @@
  * - **Append-only** — records are frozen on write; there is no update API.
  */
 
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 import type { AuditEntry, AuditLoggerConfig, BlockedBy, GateDecision } from './types.js';
 
 /** Hash of the entry before the first entry. */
 export const GENESIS_HASH = '0'.repeat(64);
+
+/** Compare digest strings without leaking whether a prefix matches. */
+export function hashesEqual(expected: unknown, actual: unknown): boolean {
+  if (typeof expected !== 'string' || typeof actual !== 'string') return false;
+  const expectedBytes = Buffer.from(expected, 'utf8');
+  const actualBytes = Buffer.from(actual, 'utf8');
+  return expectedBytes.length === actualBytes.length && timingSafeEqual(expectedBytes, actualBytes);
+}
 
 /**
  * Deterministic JSON: object keys sorted, `undefined`/functions dropped,
@@ -193,11 +201,11 @@ export class AuditLogger {
     let expectedSeq = first.seq;
 
     for (const entry of entries) {
-      if (entry.seq !== expectedSeq || entry.prevHash !== prevHash) {
+      if (entry.seq !== expectedSeq || !hashesEqual(entry.prevHash, prevHash)) {
         return { ok: false, checked: expectedSeq - first.seq, brokenAt: entry.seq };
       }
       const { hash, ...body } = entry;
-      if (this.sign(body) !== hash) {
+      if (!hashesEqual(this.sign(body), hash)) {
         return { ok: false, checked: expectedSeq - first.seq, brokenAt: entry.seq };
       }
       prevHash = hash;

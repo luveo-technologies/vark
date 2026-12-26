@@ -20,7 +20,7 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import type { AuditEntry } from './types.js';
-import { stableStringify } from './audit-logger.js';
+import { hashesEqual, stableStringify } from './audit-logger.js';
 
 /** One external checkpoint of the trail head (or any pinned record). */
 export interface AuditAnchor {
@@ -76,11 +76,11 @@ export function verifyAuditChain(
   let expectedSeq = first.seq;
   let checked = 0;
   for (const entry of entries) {
-    if (entry.seq !== expectedSeq || entry.prevHash !== prevHash) {
+    if (entry.seq !== expectedSeq || !hashesEqual(entry.prevHash, prevHash)) {
       return { ok: false, checked, brokenAt: entry.seq };
     }
     const { hash: entryHash, ...body } = entry;
-    if (digest({ ...body, prevHash }, key) !== entryHash) {
+    if (!hashesEqual(digest({ ...body, prevHash }, key), entryHash)) {
       return { ok: false, checked, brokenAt: entry.seq };
     }
     prevHash = entryHash;
@@ -154,7 +154,7 @@ export function checkAuditAnchors(
           'the anchored records are gone (truncated, rolled, or rebuilt)',
       };
     }
-    if (entry.hash !== anchor.hash) {
+    if (!hashesEqual(entry.hash, anchor.hash)) {
       return {
         ok: false,
         checked: i,
