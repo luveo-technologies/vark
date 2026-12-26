@@ -4,3 +4,7 @@ packages:
 # esbuild (used by tsx to run the demo) needs its install script.
 allowBuilds:
   esbuild: true
+
+# Patched minimatch release required by the ESLint dependency tree.
+overrides:
+  minimatch: 11.0.10

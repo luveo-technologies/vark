@@ -1,10 +1,16 @@
 {
   "name": "vark-workspace",
   "version": "0.2.0-beta.2",
-  "packageManager": "pnpm@12.5.1",
+  "packageManager": "pnpm@12.31.0",
   "private": true,
   "type": "module",
   "description": "Monorepo for vark — zero-trust security runtime for AI agent tool calls.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luveo-technologies/vark.git"
+  },
+  "homepage": "https://github.com/luveo-technologies/vark#readme",
+  "bugs": "https://github.com/luveo-technologies/vark/issues",
   "scripts": {
     "build": "pnpm --recursive --if-present build",
     "demo": "pnpm build && tsx examples/demo.ts",
@@ -20,18 +26,18 @@
   "dependencies": {
     "@luveo-tech/vark": "workspace:*",
     "@luveo-tech/vark-mcp": "workspace:*",
-    "commander": "^15.0.0",
+    "commander": "^14.0.0",
     "picocolors": "^1.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.13.5",
-    "eslint": "^9.39.5",
+    "@types/node": "^22.20.4",
+    "eslint": "10.0.1",
     "eslint-plugin-security": "^4.2.0",
-    "tsx": "^4.19.3",
-    "typescript": "^5.8.2",
-    "typescript-eslint": "^8.71.1",
-    "vitest": "2.1.9"
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^4.1.12"
   },
   "files": [
     "dist",
