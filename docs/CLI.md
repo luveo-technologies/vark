@@ -53,6 +53,7 @@ vark audit anchor audit.jsonl
 vark audit anchor audit.jsonl --check
 vark audit tail audit.jsonl --follow
 vark audit export audit.jsonl --format html -o report.html
+vark audit export audit.jsonl --session agent-1 --decision circuit_breaker --from 10 --to 20
 vark policy test policy.vark.json
 vark policy lint policy.vark.json
 vark policy init ./policies
@@ -154,13 +155,16 @@ refusal reasons. `-f` follows appended records live. `--alert` prints a
 loud `⚠ ALERT` line for every security refusal as it streams in (and, with
 `--webhook` or `$VARK_SIEM_WEBHOOK_URL`, POSTs the entry there).
 
-### `vark audit export [log] --format json|ndjson|csv|html [-o file]`
+### `vark audit export [log] --format json|ndjson|csv|html [-o file] [--session <id>] [--decision <gate>] [--from <seq>] [--to <seq>]`
 
 Export the trail: pretty JSON, newline-delimited JSON (one record per line —
 streaming-friendly), full-field CSV (decision, reason, findings, prevHash,
 sanitizedInputs, untruncated hashes), or a single-file styled HTML report.
 HTML reports escape all audit fields so untrusted log content cannot inject
-markup or scripts. `[log]` defaults to `$VARK_AUDIT_PATH`.
+markup or scripts. Filters can be combined: `--session` selects an exact
+session ID, `--decision` matches a decision/gate case-insensitively, and
+`--from`/`--to` bound the sequence range inclusively. `[log]` defaults to
+`$VARK_AUDIT_PATH`.
 
 ### `vark policy test <policy> [--output-format <format>] [--key <pub>] [--require-signature] [--skip-signature]`
 

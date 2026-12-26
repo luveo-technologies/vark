@@ -15,6 +15,7 @@ import {
   printAuditAnchor,
   runTail,
   exportAudit,
+  filterAuditEntries,
   loadEntries,
 } from './commands/audit.js';
 import type { ExportFormat } from './commands/audit.js';
@@ -318,25 +319,57 @@ auditCmd
   .description('Export an audit trail to JSON, NDJSON, CSV or a styled HTML report (default $VARK_AUDIT_PATH)')
   .option('--format <format>', 'json | ndjson | csv | html', 'json')
   .option('-o, --out <file>', 'Write to file instead of stdout')
-  .action(async (log: string | undefined, options: { format?: string; out?: string }) => {
-    try {
-      const format = (options.format ?? 'json') as ExportFormat;
-      if (!['json', 'ndjson', 'csv', 'html'].includes(format)) {
-        console.error(`${red('Error:')} --format must be json, ndjson, csv or html`);
+  .option('--session <id>', 'Only export records for this session')
+  .option('--decision <decision>', 'Only export records with this decision or gate')
+  .option('--from <seq>', 'Start at this seq (inclusive)')
+  .option('--to <seq>', 'End at this seq (inclusive)')
+  .action(
+    async (
+      log: string | undefined,
+      options: {
+        format?: string;
+        out?: string;
+        session?: string;
+        decision?: string;
+        from?: string;
+        to?: string;
+      },
+    ) => {
+      try {
+        const format = (options.format ?? 'json') as ExportFormat;
+        if (!['json', 'ndjson', 'csv', 'html'].includes(format)) {
+          throw new Error('--format must be json, ndjson, csv or html');
+        }
+        const parseSeq = (value: string | undefined, flag: string): number | undefined => {
+          if (value === undefined) return undefined;
+          const parsed = Number(value);
+          if (!Number.isInteger(parsed)) throw new Error(`${flag} must be an integer (got "${value}")`);
+          return parsed;
+        };
+        const from = parseSeq(options.from, '--from');
+        const to = parseSeq(options.to, '--to');
+        if (from !== undefined && to !== undefined && from > to) {
+          throw new Error('--from must be less than or equal to --to');
+        }
+        const entries = filterAuditEntries(await loadEntries(resolveLogPath(log)), {
+          session: options.session,
+          decision: options.decision,
+          from,
+          to,
+        });
+        const output = exportAudit(entries, format);
+        if (options.out) {
+          await writeFile(options.out, output, 'utf8');
+          console.log(`  wrote ${output.length} chars → ${options.out}`);
+        } else {
+          console.log(output);
+        }
+      } catch (error) {
+        console.error(`${red('Error:')} ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
-      const output = exportAudit(await loadEntries(resolveLogPath(log)), format);
-      if (options.out) {
-        await writeFile(options.out, output, 'utf8');
-        console.log(`  wrote ${output.length} chars → ${options.out}`);
-      } else {
-        console.log(output);
-      }
-    } catch (error) {
-      console.error(`${red('Error:')} ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    }
-  });
+    },
+  );
 
 // ── policy group ─────────────────────────────────────────────────────────────
 
