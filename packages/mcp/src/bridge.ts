@@ -120,6 +120,15 @@ export interface VarkMCPAdapterOptions {
   runtime?: VarkRuntime;
 }
 
+export interface ReconcileOptions {
+  /**
+   * Treat `descriptors` as a complete MCP `tools/list` response. Wrapped tools
+   * missing from that response, or an invalid non-array response, are refused
+   * with `DESCRIPTOR_PIN_VIOLATION`. @default false (partial listings allowed)
+   */
+  requireAll?: boolean;
+}
+
 function normalizeTool(raw: unknown): MCPToolLike {
   if (!raw || typeof raw !== 'object') throw new TypeError('MCP tool descriptor must be an object');
   const tool = raw as MCPToolLike;
@@ -258,22 +267,57 @@ export class VarkMCPAdapter {
    * `DESCRIPTOR_PIN_VIOLATION` (audited once) until `clear()` and a fresh
    * `wrapTools()` re-establish trust.
    *
+   * With `{ requireAll: true }`, the input must be a complete array listing.
+   * Missing wrapped tools and invalid non-array responses are refused too;
+   * the default remains compatible with callers that only reconcile a subset.
+   *
    * @returns descriptors that failed verification — empty array = all pinned
    */
-  reconcile(descriptors: unknown): Array<{ name: string; reason: string }> {
+  reconcile(
+    descriptors: unknown,
+    options: ReconcileOptions = {},
+  ): Array<{ name: string; reason: string }> {
     const failures: Array<{ name: string; reason: string }> = [];
-    for (const raw of Array.isArray(descriptors) ? descriptors : []) {
+    const recordFailure = (entry: WrappedMCPTool, reason: string, args?: unknown): void => {
+      this.#violations.set(entry.name, reason);
+      failures.push({ name: entry.name, reason });
+      this.#refuse(entry, reason, args);
+    };
+
+    if (options.requireAll && !Array.isArray(descriptors)) {
+      for (const entry of this.#tools.values()) {
+        if (this.#violations.has(entry.name)) continue;
+        recordFailure(
+          entry,
+          `MCP tools/list response was not an array for "${entry.name}" — possible rug pull, refusing`,
+          descriptors,
+        );
+      }
+      return failures;
+    }
+
+    const listed = Array.isArray(descriptors) ? descriptors : [];
+    const seen = new Set<string>();
+    for (const raw of listed) {
       if (!raw || typeof raw !== 'object') continue;
       const live = raw as MCPToolLike;
       if (typeof live.name !== 'string') continue;
+      seen.add(live.name);
       const entry = this.#tools.get(live.name);
       if (!entry) continue; // not wrapped through this adapter
       if (this.#violations.has(entry.name)) continue; // already refused — audited once
       const verdict = checkDescriptorPin(entry, live);
-      if (verdict?.reason) {
-        this.#violations.set(entry.name, verdict.reason);
-        failures.push({ name: entry.name, reason: verdict.reason });
-        this.#refuse(entry, verdict.reason, raw);
+      if (verdict?.reason) recordFailure(entry, verdict.reason, raw);
+    }
+
+    if (options.requireAll) {
+      for (const entry of this.#tools.values()) {
+        if (seen.has(entry.name) || this.#violations.has(entry.name)) continue;
+        recordFailure(
+          entry,
+          `MCP tool "${entry.name}" disappeared from the complete tools/list response — possible rug pull, refusing`,
+          { missing: entry.name },
+        );
       }
     }
     return failures;
