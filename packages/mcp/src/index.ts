@@ -7,6 +7,7 @@ export { VarkMCPAdapter, wrapMCPTools, hashDescriptor } from './bridge.js';
 export type {
   MCPExecutor,
   MCPToolLike,
+  ReconcileOptions,
   VarkMCPAdapterOptions,
   WrappedMCPTool,
 } from './bridge.js';
