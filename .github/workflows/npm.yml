@@ -32,11 +32,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # A single matrix job at a time avoids macOS runner queue starvation.
-      max-parallel: 1
+      # One macOS job avoids hosted-runner queue starvation; Node 20/24
+      # remain covered on Ubuntu and Windows.
+      max-parallel: 3
       matrix:
         node-version: [20, 22, 24]
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
+        include:
+          - node-version: 22
+            os: macos-latest
     steps:
       - uses: actions/checkout@v7.0.1
         with:
