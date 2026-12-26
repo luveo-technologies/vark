@@ -22,6 +22,8 @@ export interface BenchOptions {
   iterations?: number;
   /** Iterations for the per-gate rows (cheaper than the breaker sweep). @default 2000 */
   gateIterations?: number;
+  /** p99 budget in ms — the report fails (exit 1) at or above it. @default 1 */
+  maxP99?: number;
 }
 
 export interface GateBenchRow {
@@ -38,6 +40,8 @@ export interface BenchReport {
   p50Ms: number;
   p99Ms: number;
   maxMs: number;
+  /** Effective p99 budget in ms (from `--max-p99`, default 1). */
+  budgetMs: number;
   withinBudget: boolean;
   gates: GateBenchRow[];
 }
@@ -84,10 +88,33 @@ export function benchmarkGate(
     fn();
     samples[i] = performance.now() - start;
   }
+  return summarize(gate, samples);
+}
+
+/**
+ * Async variant for gates that now go through awaitable plumbing (the
+ * anomaly guard reads/writes the pluggable state store).
+ */
+export async function benchmarkGateAsync(
+  gate: string,
+  fn: () => Promise<unknown>,
+  iterations: number,
+): Promise<GateBenchRow> {
+  for (let i = 0; i < 50; i += 1) await fn();
+  const samples = new Array<number>(iterations);
+  for (let i = 0; i < iterations; i += 1) {
+    const start = performance.now();
+    await fn();
+    samples[i] = performance.now() - start;
+  }
+  return summarize(gate, samples);
+}
+
+function summarize(gate: string, samples: number[]): GateBenchRow {
   const sorted = [...samples].sort((a, b) => a - b);
   return {
     gate,
-    avgMs: samples.reduce((sum, s) => sum + s, 0) / iterations,
+    avgMs: samples.reduce((sum, s) => sum + s, 0) / samples.length,
     p50Ms: percentile(sorted, 0.5),
     p99Ms: percentile(sorted, 0.99),
     maxMs: sorted[sorted.length - 1] ?? 0,
@@ -95,14 +122,14 @@ export function benchmarkGate(
 }
 
 /** Benchmark every pipeline gate on representative payloads. */
-export function runPerGateBench(iterations = 2000): GateBenchRow[] {
+export async function runPerGateBench(iterations = 2000): Promise<GateBenchRow[]> {
   const guard = new AnomalyGuard({ maxCallsPerMinute: 1_000_000, maxTotalCalls: 1_000_000_000 });
   const audit = new AuditLogger({ maxEntries: iterations + 10 });
   let seq = 0;
 
   return [
-    benchmarkGate('anomaly', () => {
-      guard.check(`bench-${seq++ % 997}`, 'tool', BENIGN_ARGS);
+    await benchmarkGateAsync('anomaly', async () => {
+      await guard.check(`bench-${seq++ % 997}`, 'tool', BENIGN_ARGS);
     }, iterations),
     benchmarkGate('capability', () => {
       inspectArguments(BENIGN_ARGS, GRANT_CAPS);
@@ -132,8 +159,9 @@ export function runPerGateBench(iterations = 2000): GateBenchRow[] {
   ];
 }
 
-export function runBench(options: BenchOptions = {}): BenchReport {
+export async function runBench(options: BenchOptions = {}): Promise<BenchReport> {
   const iterations = options.iterations ?? 20_000;
+  const budgetMs = options.maxP99 ?? 1;
   const bench = benchmarkInspection(ATTACK_PAYLOAD, undefined, iterations);
   return {
     iterations: bench.iterations,
@@ -141,8 +169,9 @@ export function runBench(options: BenchOptions = {}): BenchReport {
     p50Ms: bench.p50Ms,
     p99Ms: bench.p99Ms,
     maxMs: bench.maxMs,
-    withinBudget: bench.p99Ms < 1,
-    gates: runPerGateBench(options.gateIterations ?? 2000),
+    budgetMs,
+    withinBudget: bench.p99Ms < budgetMs,
+    gates: await runPerGateBench(options.gateIterations ?? 2000),
   };
 }
 
@@ -157,7 +186,7 @@ export function printBenchReport(report: BenchReport, elapsedMs?: number): void 
         ['metric', 'ms', 'budget'],
         ['avg', cell(report.avgMs), dim('< 1.0000')],
         ['p50', cell(report.p50Ms), dim('< 1.0000')],
-        ['p99', cell(report.p99Ms), dim('< 1.0000')],
+        ['p99', cell(report.p99Ms), dim(`< ${report.budgetMs.toFixed(4)}`)],
         ['max', dim(report.maxMs.toFixed(4)), dim('GC/scheduler')],
       ],
       { head: true },
@@ -167,8 +196,8 @@ export function printBenchReport(report: BenchReport, elapsedMs?: number): void 
   printSummaryLine(
     [
       report.withinBudget
-        ? green('✔ p99 inside the sub-millisecond budget')
-        : red('✘ p99 OVER budget'),
+        ? green(`✔ p99 inside budget (< ${report.budgetMs.toFixed(4)}ms)`)
+        : red(`✘ p99 OVER budget (≥ ${report.budgetMs.toFixed(4)}ms)`),
       dim(`payload: shell + traversal + benign note`),
     ],
   );
@@ -206,7 +235,11 @@ export function printBenchReport(report: BenchReport, elapsedMs?: number): void 
 /** One-line assertion helper used by CI gates. */
 export function assertBenchBudget(report: BenchReport): void {
   if (!report.withinBudget) {
-    throw new Error(`benchmark budget exceeded: p99=${report.p99Ms.toFixed(4)}ms >= 1ms`);
+    throw new Error(
+      `benchmark budget exceeded: p99=${report.p99Ms.toFixed(4)}ms >= ${report.budgetMs}ms`,
+    );
   }
-  console.log(bold(green(`✔ benchmark budget holds (p99=${report.p99Ms.toFixed(4)}ms)`)));
+  console.log(
+    bold(green(`✔ benchmark budget holds (p99=${report.p99Ms.toFixed(4)}ms < ${report.budgetMs}ms)`)),
+  );
 }

@@ -259,7 +259,7 @@ for (let i = 0; i < 4; i += 1) {
   //               (maxIdenticalCalls=3 per session, "agent-7") fingerprint read_file({"path":"./a.json"})
 }
 
-runtime.anomaly.stats('agent-7');
+await runtime.anomaly.stats('agent-7');
 // { sessionId: 'agent-7', totalCalls: 4, callsInWindow: 4, identicalCalls: 4,
 //   tokens: 122, halted: false, haltReason: '', frozen: false, frozenReason: '' }
 ```
@@ -295,6 +295,18 @@ idle longer than the TTL — halted and frozen sessions are always retained
 **Attempt accounting.** `record()` charges *every* attempt (even refused ones),
 so an attacker cannot reset a velocity limit by making blocked calls. Input
 tokens are charged at gate 1; output tokens are charged after a successful run.
+
+**Break-glass (since 0.2.0-beta.3).** `runtime.breakGlass.enable({ reason, by })`
+lets an operator time-box an override of this gate's *operational* refusals —
+a frozen or halted session resumes executing while counters keep recording
+(the trail still shows what happened). The override carries scopes
+(`'anomaly'` for this gate, `'hitl'` for gate 5), defaults to 5 minutes
+(capped by `breakGlass.maxDurationMs`, default 15 min), and every transition
+(`enabled`/`disabled`/`expired`) is appended to the audit trail as its own
+entry; each call executed under it carries a `BREAK_GLASS` finding. Detection
+gates — capability sandbox, circuit breaker, schema, DLP, injection filter,
+execution timeout, audit durability — are **never** bypassed.
+See [CONFIGURATION.md](CONFIGURATION.md#break-glass) for the full contract.
 
 ### Gate 2 — Capability Sandbox
 
@@ -347,6 +359,20 @@ unresolvable name is refused) and re-validates each redirect hop, so a 302
 can never reach a target the original URL could not. Set
 `network.allowPrivate` to permit local targets (metadata endpoints stay
 blocked regardless).
+
+**Corporate proxy (since 0.2.0-beta.3).** `ctx.sandbox.fetch` transports
+permitted requests through a forward proxy when one is configured:
+`VarkConfig.proxy = { url, noProxy?, useEnv? }`, or — with no config — the
+standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment variables
+(curl-compatible). `http://` targets go to the proxy absolute-form;
+`https://` targets get a `CONNECT` tunnel with TLS negotiated end-to-end to
+the origin, so the proxy sees *where* the agent talks but never *what* it
+says. Proxy URL credentials become a `Proxy-Authorization` header.
+`proxy: false` forces direct egress and ignores the env vars; a malformed
+proxy URL throws (fail-closed — silently going direct would bypass
+corporate policy). Transport is orthogonal to authorisation: the grants
+table and baseline above still decide *whether* the request may happen.
+Full semantics in `docs/CONFIGURATION.md` → ProxyConfig.
 
 **Defence in depth.** Gate 2 audits the *arguments*; the `ctx.sandbox` handed
 to `run()` re-checks *at the moment of use*:
@@ -511,7 +537,18 @@ data = await withTimeout(
   `hitl.gate.requestApproval(...)`. Denials refuse with
   `blockedBy: 'HITL_DENIED'`; undecided requests expire into denials after
   `hitl.timeoutMs` (default 60 s) — fail-closed, with the pending timer
-  always cleared.
+  always cleared. Since 0.2.0-beta.3 the gate also supports **approval
+  quorums** (`new HitlGate({ quorum: { required: N, approvers: [...] } })` —
+  N distinct approvers, one vote each, while a single denial always vetoes)
+  and **HMAC-signed webhook fan-out** (`webhook: { url, secret?, required? }`
+  POSTs `hitl.approval.requested` with the quorum context; a delivery failure
+  denies outright only when `required` is set, otherwise the request stays
+  pending for in-band approvers). With `risk.escalateTier` configured, a
+  tool whose **adaptive risk** tier (§4.10) reaches the threshold pauses for
+  approval too via a synthetic capability, even when unmapped — refusals
+  elsewhere in the pipeline raise the score, clean runs relax it. Both this
+  approval and gate 1 are the gates **break-glass** can override (audited,
+  time-boxed; see [CONFIGURATION.md](CONFIGURATION.md#break-glass)).
 
 ### Gate 6 — Output DLP
 
@@ -589,6 +626,18 @@ hash(n) = HMAC-SHA256( key, stableStringify(...) )                // when audit.
 reproducible. Records are `Object.freeze`d and there is **no update API** —
 editing, reordering or dropping a record makes `verify()` fail at that `seq`.
 
+**Anchors (since 0.2.0-beta.3).** Both `verify()` and `vark audit verify`
+recompute the chain *from the record the log starts at*, so they localise
+tampering but cannot see records that are **gone** — a ring-buffer trim, a
+`head`-ed log and an attacker's suffix truncation all look identical from
+inside. `createAuditAnchor` pins a record (normally the head) as
+`{ seq, hash, anchoredAt, totalEntries }` **outside** the log — a sidecar
+file you ship elsewhere, optionally POSTed to a webhook witness — and
+`checkAuditAnchors` later compares the log against that pin, reporting
+`truncated`, `hash-mismatch` (record rewritten after anchoring) or
+`broken-chain`. Verification is fail-closed: a broken chain is never
+attested. CLI: `vark audit anchor <log>` / `--check` (see CLI.md).
+
 Decision precedence when a call succeeds:
 
 ```
@@ -624,6 +673,9 @@ const runtime = new VarkRuntime({ /* VarkConfig */ });
 | `audit` | `AuditLoggerConfig` | `{}` (enabled, 10 000 entries) | See §4.9 |
 | `schema` | `SchemaValidationConfig` | `{}` (enabled, coercing) | Runtime JSON-Schema gate |
 | `hitl` | `HitlRuntimeConfig` | — | Human-in-the-loop: `{ gate, tools, timeoutMs? }` (§3 gate 5) |
+| `risk` | `AdaptiveRiskConfig` | `{}` | Adaptive per-tool risk: `{ tools, blockPenalty, escalateTier?, ... }` (§4.10) |
+| `breakGlass` | `BreakGlassRuntimeConfig` | `{}` (5 min / 15 min cap) | Break-glass duration limits (§4.10); audit wiring is internal |
+| `proxy` | `ProxyConfig \| false` | env `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` if present, else direct | Corporate forward proxy for `ctx.sandbox.fetch`; `false` = direct only (§4.1) |
 | `sessionId` | `string` | `'default'` (`DEFAULT_SESSION`) | Initial agent session |
 
 `VARK_*` environment variables fill any field the config leaves unset
@@ -658,8 +710,8 @@ The resolved configuration is available as `runtime.config` (`ResolvedVarkConfig
 | `runtime.anomaly` | `readonly AnomalyGuard` | Per-session loop/velocity state (§4.8) |
 | `runtime.session` | `get string` | Current default session id |
 | `runtime.setSession(id)` | method | Switch the default session |
-| `runtime.resetSession(id?)` | method | Clear one session (or all) from the anomaly guard; also unfreezes |
-| `runtime.freezeSession(id, reason?)` | method | Administratively lock a session (`SESSION_FROZEN` until reset); `false` if unknown |
+| `runtime.resetSession(id?)` | async method | Clear one session (or all) from the anomaly guard; also unfreezes |
+| `runtime.freezeSession(id, reason?)` | async method | Administratively lock a session (`SESSION_FROZEN` until reset); `false` if unknown |
 
 #### Registration
 
@@ -737,6 +789,7 @@ await runtime.execute('read_file', { path: './a.json' }, { sessionId: 'agent-7' 
 | 'DLP_REDACTED' | 'INDIRECT_INJECTION' | 'LOOP_BLOCKED'
 | 'VELOCITY_EXCEEDED' | 'BUDGET_EXCEEDED'
 | 'DESCRIPTOR_PIN_VIOLATION' | 'SESSION_FROZEN' | 'HITL_DENIED'
+| 'ISOLATION_UNAVAILABLE' | 'AUDIT_UNAVAILABLE'
 ```
 
 `GateDecision` (audit only) additionally includes `'ALLOWED'`.
@@ -757,11 +810,11 @@ blocked.error;             // 'path "../../etc/passwd" is outside the filesystem
 Runs gates 1–3 **without executing and without consuming an anomaly slot**:
 
 ```ts
-check(name, args?, options?): GuardResult   // { safe: boolean; reason?: string; blockedBy?: BlockedBy }
+check(name, args?, options?): Promise<GuardResult>   // { safe: boolean; reason?: string; blockedBy?: BlockedBy }
 ```
 
 ```ts
-const verdict = runtime.check('read_file', { path: '../../etc/passwd' });
+const verdict = await runtime.check('read_file', { path: '../../etc/passwd' });
 // { safe: false, blockedBy: 'CAPABILITY_VIOLATION', reason: 'path … is outside …' }
 ```
 
@@ -837,22 +890,49 @@ INJECTION_MARKER;  // '[REMOVED:INDIRECT_INJECTION]'
 | `maxTotalCalls` | `number` | `1_000` | Lifetime call budget |
 | `maxSessionTokens` | `number` | `250_000` | Lifetime estimated-token budget |
 | `maxSessions` | `number` | `1_000` | Sessions held in memory (LRU eviction) |
+| `store` | `StateStore` | memory | Pluggable session state — `MemoryStateStore` default, `RedisStateStore` for shared limits across replicas |
 | `enabled` | `boolean` | `true` | `false` disables gate 1 |
 
 ```ts
-runtime.anomaly.check(sessionId, tool, args): AnomalyVerdict   // pure — no slot consumed
-runtime.anomaly.record(sessionId, tool, args): AnomalyVerdict  // evaluate + account for the attempt
-runtime.anomaly.addUsage(sessionId, tokens): void              // charge output tokens
-runtime.anomaly.stats(sessionId): AnomalySessionStats | undefined
-runtime.anomaly.sessions(): string[]
-runtime.anomaly.reset(sessionId?): void
-callFingerprint(toolName, args): string                        // exported helper
+runtime.anomaly.check(sessionId, tool, args): Promise<AnomalyVerdict>   // pure — no slot consumed
+runtime.anomaly.record(sessionId, tool, args): Promise<AnomalyVerdict>  // evaluate + account for the attempt
+runtime.anomaly.addUsage(sessionId, tokens): Promise<void>              // charge output tokens
+runtime.anomaly.stats(sessionId): Promise<AnomalySessionStats | undefined>
+runtime.anomaly.sessions(): Promise<string[]>
+runtime.anomaly.reset(sessionId?): Promise<void>
+runtime.anomaly.freeze(sessionId, reason?): Promise<boolean>            // admin lock; false if unknown
+runtime.anomaly.unfreeze(sessionId): Promise<boolean>                   // lift lock, keep counters
+runtime.anomaly.sweepExpired(now?): Promise<number>                     // TTL eviction, 0 when off
+callFingerprint(toolName, args): string                                 // exported helper
 ```
 
 `AnomalySessionStats`:
-`{ sessionId, totalCalls, callsInWindow, identicalCalls, tokens, halted, haltReason }`.
+`{ sessionId, totalCalls, callsInWindow, identicalCalls, tokens, halted, haltReason, frozen, frozenReason }`.
 
-`AnomalyVerdict`: `{ safe: boolean; reason?: string; stats: AnomalySessionStats }`.
+`AnomalyVerdict`: `{ safe: boolean; reason?: string; cause?: AnomalyCause; stats: AnomalySessionStats }`.
+
+**Pluggable state store (since 0.2.0-beta.3).** Session state persists
+behind the `StateStore` interface with optimistic compare-and-swap: every
+write carries the version it read, a conflicting write reloads and
+re-evaluates (each call commits exactly once), and exhausted retries throw —
+the runtime turns that into an `EXECUTION_ERROR` refusal, so a broken or
+contended store fails **closed**. The default `MemoryStateStore` is the
+single-process behaviour; plug `RedisStateStore` so N replicas share one
+loop/velocity/budget window:
+
+```ts
+import { RedisStateStore, VarkRuntime } from '@luveo-tech/vark';
+
+const runtime = new VarkRuntime({
+  anomaly: {
+    store: new RedisStateStore({
+      client: redis,                    // any ioredis-compatible client (injected — no new deps)
+      scan: (cursor, match, count) => redis.scan(cursor, 'MATCH', match, 'COUNT', count),
+      ttlMs: 24 * 60 * 60_000,          // optional key TTL
+    }),
+  },
+});
+```
 
 ### 4.9 `AuditLoggerConfig` and `AuditLogger`
 
@@ -885,7 +965,7 @@ stableStringify(value);                        // canonical JSON (sorted keys, c
 | `timestamp` | `string` | ISO-8601 |
 | `sessionId` | `string` | Agent session |
 | `tool` | `string` | Tool name |
-| `decision` | `GateDecision` | `ALLOWED` · `CIRCUIT_BREAKER` · `CAPABILITY_VIOLATION` · `DLP_REDACTED` · `INDIRECT_INJECTION` · `LOOP_BLOCKED` · `VELOCITY_EXCEEDED` · `BUDGET_EXCEEDED` · `DESCRIPTOR_PIN_VIOLATION` · `SESSION_FROZEN` · `HITL_DENIED` · `TIMEOUT` · `EXECUTION_ERROR` |
+| `decision` | `GateDecision` | `ALLOWED` · `CIRCUIT_BREAKER` · `CAPABILITY_VIOLATION` · `DLP_REDACTED` · `INDIRECT_INJECTION` · `LOOP_BLOCKED` · `VELOCITY_EXCEEDED` · `BUDGET_EXCEEDED` · `DESCRIPTOR_PIN_VIOLATION` · `SESSION_FROZEN` · `HITL_DENIED` · `ISOLATION_UNAVAILABLE` · `AUDIT_UNAVAILABLE` · `TIMEOUT` · `EXECUTION_ERROR` |
 | `blockedBy` | `BlockedBy?` | Present only for refusals |
 | `reason` | `string?` | Human-readable reason (incl. injection findings) |
 | `sanitizedInputs` | `unknown` | Arguments **after input DLP** — never the raw secrets |
@@ -904,7 +984,104 @@ stableStringify(value);                        // canonical JSON (sorted keys, c
 > `blockedBy` set → refused; `blockedBy` absent → allowed (possibly sanitized).
 > `findings` always lists every gate that fired on the call.
 
-### 4.10 Errors
+#### OpenTelemetry export (OTLP)
+
+`OtlpAuditExporter` ships records to any OTLP/HTTP collector (Jaeger, Tempo,
+Datadog, Honeycomb, an OTel Collector gateway) as OTLP log records — zero
+dependencies, batched, over the built-in `fetch`:
+
+```ts
+import { OtlpAuditExporter } from '@luveo-tech/vark';
+
+const otlp = new OtlpAuditExporter({
+  endpoint: 'http://otel-collector:4318/v1/logs',  // default
+  serviceName: 'payments-guard',                   // resource: service.name
+  headers: { authorization: `Bearer ${TOKEN}` },   // collector auth
+  maxBatchSize: 64,                                // auto-export trigger
+  flushIntervalMs: 5_000,                          // 0 = manual flush only
+});
+
+const runtime = new VarkRuntime({ audit: { sink: (entry) => otlp.write(entry) } });
+await otlp.close(); // final flush on shutdown
+```
+
+Mapping: decision, `blockedBy`, session, tool, `seq`, redaction counters and
+the hash chain land under `vark.*` attributes; the reason is the log body.
+Refusals export at `severityText: 'WARN'` (allowed → `INFO`) so collector
+alerting rules fire on security events. `sanitizedInputs` is attached only
+with `includeSanitizedInputs: true` (accurate, but potentially large).
+Failures go to `onError`; with `failClosed: true` the next `write()` throws
+the previous failure while probing the collector — pair with `audit.failClosed`
+for a refuse-until-export-works runtime.
+
+### 4.10 Adaptive risk and break-glass
+
+**Adaptive per-tool risk** (`runtime.risk`, an `AdaptiveRiskAssessor`). Every
+tool starts from a configured base score (`risk.tools[name]`, else
+`risk.defaultScore`, default 0) and adapts from observed outcomes:
+
+- every gate refusal adds `risk.blockPenalty` (default 25) — recorded
+  centrally by the refusal path, so refusals from any gate teach the assessor;
+- every completed call subtracts `risk.recoveryPerCleanRun` (default 5),
+  floored at the base — history escalates, recovery only returns to the
+  configured inherent risk (a destructive tool never drops below it);
+- signals age out after `risk.signalTtlMs` (default 5 min), so scrutiny
+  relaxes when behaviour improves — the adaptive part.
+
+Scores run 0–100 and map to tiers at `risk.tierThresholds` (`medium: 25,
+high: 50, critical: 75` by default):
+
+```ts
+const runtime = new VarkRuntime({
+  risk: { tools: { shell_exec: 40 }, escalateTier: 'high' },
+  hitl: { gate, tools: {} },
+});
+runtime.risk.assess('shell_exec');
+// { tool, score, tier, base, penalty, reasons } — reasons quotes live signals
+```
+
+Setting `risk.escalateTier` (with a `hitl` gate present — otherwise the
+runtime warns once at construction) makes gate 4b pause any unmapped tool
+whose tier reaches the threshold, via a synthetic capability (`risk:<tool>`,
+description quoting score and tier). The mapping in `hitl.tools` still
+applies first; escalation is additive. `runtime.risk.recordBlock(tool,
+reason)` / `recordCleanRun(tool)` / `reset(tool?)` let integrators feed or
+clear signals directly.
+
+**Break-glass** (`runtime.breakGlass`, a `BreakGlassManager`) is the
+deliberate, time-boxed operator override for when *operational* gates are
+what's taking production down:
+
+```ts
+runtime.breakGlass.enable({
+  reason: 'incident-42: approver rota offline',   // required, audited verbatim
+  by: 'oncall-1',                                  // required, audited
+  scopes: ['anomaly', 'hitl'],                     // default: both
+  durationMs: 600_000,                             // default 5 min, capped at 15
+});
+runtime.breakGlass.isBypassing('anomaly'); // true while active
+runtime.breakGlass.status();               // { active, session, remainingMs }
+runtime.breakGlass.disable();              // end early (returns the session)
+```
+
+| Scope | Bypasses |
+| --- | --- |
+| `'anomaly'` | Gate 1's operational refusals: frozen/halted sessions and loop/velocity/budget refusals resume executing (counters keep recording, so the trail still shows what the session did) |
+| `'hitl'` | Gate 5 approval waits for mapped **and** risk-escalated tools |
+
+Enabling while one is active throws (disable first — each activation is its
+own audited decision), as do missing `reason`/`by`, unknown scopes and
+non-positive durations; `durationMs` is clamped to `breakGlass.maxDurationMs`
+(default 15 min) and expiry runs on an `unref`'d timer. **Detection gates are
+never bypassed** — capability sandbox, circuit breaker, schema validation,
+DLP, injection filter, execution timeout and audit durability stay armed, so
+break-glass opens the doors between humans and the system without blinding
+the system to attackers. Every transition is appended to the audit trail as
+its own entry (`sessionId: 'break-glass'`, findings `BREAK_GLASS_ENABLED` /
+`_DISABLED` / `_EXPIRED`), and every call executed under the override carries
+a `BREAK_GLASS` finding in its own audit record.
+
+### 4.11 Errors
 
 Thrown **inside** `run()` / the sandbox (never out of `execute()`):
 
@@ -915,7 +1092,7 @@ Thrown **inside** `run()` / the sandbox (never out of `execute()`):
 | `CapabilityViolationError` | `CAPABILITY_VIOLATION` | `ctx.sandbox.*` denied a call |
 | `VarkTimeoutError` | `TIMEOUT` | `maxExecutionMs` elapsed |
 
-### 4.11 Complete export surface
+### 4.12 Complete export surface
 
 ```ts
 // runtime & configuration
@@ -954,8 +1131,21 @@ type AnomalySessionStats, AnomalyVerdict, AnomalyCause
 
 // audit (gate 8)
 AuditLogger, GENESIS_HASH, stableStringify, verifyAuditEntry, generateAuditKeyPair,
-KmsAuditSigner, FileAuditSink, StreamAuditSink, MultiAuditSink, createDefaultAuditSink
-type AuditAppendInput, AuditVerifyResult, AuditSink, AuditSinkOptions
+KmsAuditSigner, FileAuditSink, StreamAuditSink, MultiAuditSink, createDefaultAuditSink,
+OtlpAuditExporter, toOtlpLogRecord, DEFAULT_OTLP_LOGS_ENDPOINT,
+verifyAuditChain, createAuditAnchor, checkAuditAnchors      // external anchors (β3)
+type AuditAppendInput, AuditVerifyResult, AuditSink, AuditSinkOptions,
+OtlpExporterOptions, OtlpLogRecord, OtlpAttribute,
+AuditAnchor, AnchorCheckResult, AnchorCreateResult, ChainVerifyResult
+
+// session state store (gate 1 — pluggable, shared across replicas)
+MemoryStateStore, RedisStateStore
+type StateStore, SessionRecord, LoadedSession, RedisStateStoreOptions, RedisEvalClient
+
+// signed policy bundles & drift detection
+signPolicy, verifyPolicy, generatePolicyKeyPair, hashPolicy, policyKeyId,
+diffPolicy, POLICY_SIGNATURE_ALG
+type PolicySignature, VerifyResult, PolicyDiffEntry
 
 // execution & isolation (gate 5)
 DEFAULT_MAX_EXECUTION_MS, createSandbox, inspectArguments, withTimeout,
@@ -972,9 +1162,21 @@ containsShellMetacharacters, sanitizeArgForDisplay,
 checkPathAllowed, checkHostAllowed, assertPathAllowed, assertNetworkAllowed,
 normalizePath
 
+// corporate proxy transport (ctx.sandbox.fetch, β3)
+proxiedFetch, resolveProxyFor, matchesNoProxy
+type ProxyConfig, ResolvedProxy
+
 // human-in-the-loop (gate 4b)
-HitlGate, DEFAULT_HITL_CAPABILITIES
-type HitlCapability, HitlRequest, HitlConfig, HitlDecision
+HitlGate, DEFAULT_HITL_CAPABILITIES, signWebhookBody, verifyWebhookSignature
+type HitlCapability, HitlRequest, HitlConfig, HitlDecision,
+HitlDecisionRecord, HitlQuorum, HitlWebhookTarget
+
+// adaptive risk & break-glass (gate 1 adjunct, gate 4b escalation)
+AdaptiveRiskAssessor, tierForScore, tierAtLeast, BreakGlassManager
+type AdaptiveRiskConfig, RiskTier, RiskSignal, RiskAssessment,
+BreakGlassConfig, BreakGlassScope, BreakGlassEventType, BreakGlassEvent,
+BreakGlassEnableOptions, BreakGlassSession, BreakGlassStatus,
+BreakGlassRuntimeConfig
 
 // enterprise modules
 ResourceQuota,                                            // subprocess/memory quotas
@@ -1295,19 +1497,27 @@ and CI. Full reference: [`docs/CLI.md`](./docs/CLI.md).
 
 ```bash
 vark check payload.json            # dry-run (globs, --watch, -v remediation hints)
+vark check payloads/*.json --output-format streaming-json   # NDJSON for log shippers
 vark scan "Ignore all rules…"      # per-stage detection pipeline
 vark bench                         # p99 budget table (exit 1 if over)
 vark audit verify audit.jsonl      # hash-chain VALID/CORRUPTED + first break
+vark audit anchor audit.jsonl      # external head checkpoint (β3)
+vark audit anchor audit.jsonl --check   # truncation/rewrite detection vs it (β3)
 vark audit tail audit.jsonl -f     # live color-coded stream
 vark audit export audit.jsonl --format html -o report.html
 vark policy test policy.vark.json  # shouldAllow/shouldBlock assertions
 vark policy lint policy.vark.json  # static validation
 vark policy init ./policies        # scaffold starter policy
+vark policy keygen keys/policy     # Ed25519 pair for signing
+vark policy sign policy.vark.json --key keys/policy.key.pem
+vark policy verify policy.vark.json --key keys/policy.pub.pem   # drift/tamper gate
+vark policy diff baseline.json deployed.json                    # structural drift (exit 1)
 vark canary                        # honeytoken trap demo
 vark pii leaked.txt                # PII anonymization preview
 vark entropy page.html             # prompt-leak reflection report
 vark compress schema.json --name read_file
 vark session stats audit.jsonl     # per-session call/block table
+vark session replay audit.jsonl --session agent-1   # call-by-call timeline (β3)
 vark explain CIRCUIT_BREAKER       # why a gate fires + how to fix it
 vark doctor                        # readiness check
 ```
@@ -1330,9 +1540,9 @@ await runtime.execute('read_file', args, { sessionId: 'agent-7' });
 runtime.setSession('agent-7');
 await runtime.execute('read_file', args);
 
-runtime.anomaly.stats('agent-7');
-runtime.anomaly.sessions();     // ['default', 'agent-7']
-runtime.resetSession('agent-7'); // clear loop/velocity state when the agent finishes
+await runtime.anomaly.stats('agent-7');
+await runtime.anomaly.sessions();     // ['default', 'agent-7']
+await runtime.resetSession('agent-7'); // clear loop/velocity state when the agent finishes
 ```
 
 ### Hardening profile (deny-by-default)
@@ -1411,7 +1621,7 @@ const read = runtime.tool({ /* … */ });
 
 expect((await read.execute({ path: './workspace/data.json' })).success).toBe(true);
 expect((await read.execute({ path: '../../etc/passwd' })).blockedBy).toBe('CAPABILITY_VIOLATION');
-expect(runtime.check('read_file', { path: '../../etc/passwd' }).safe).toBe(false);
+expect((await runtime.check('read_file', { path: '../../etc/passwd' })).safe).toBe(false);
 expect(runtime.inspect({ command: 'x; rm -rf /' }).safe).toBe(false);
 expect(runtime.audit.verify()).toEqual({ ok: true, checked: 3 });
 expect(redactText('AKIA…')).toContain('[REDACTED_SECRET: AWS_KEY]');
@@ -1436,6 +1646,17 @@ session counters.
 | G6 | **Authorisation is re-checked at the point of use** inside `ctx.sandbox`, not only pre-flight. |
 | G7 | **The guard never crashes the host** — no `process.exit()`, no unhandled rejections (losing promises are observed). |
 | G8 | **Deterministic limits.** Timeouts, path globs, host allowlists and loop counters are enforced by code, not by model cooperation. |
+| G9 | **No silent security degradation on dependency loss.** When a security dependency disappears, vark either states exactly what changed (warning) or refuses — per configuration — never pretending the protection is still there. |
+
+### Dependency-loss behaviour (fail-closed)
+
+| Dependency | Detection | Default behaviour | Fail-closed option |
+| --- | --- | --- | --- |
+| `isolated-vm` (optional native module) | first `execute()` under `isolation: 'wasm'` | warn once; gate 5 runs in-process (by design — closures need module scope) | `isolationConfig.allowFallback: false` → every call refused with `ISOLATION_UNAVAILABLE` until the module is installed |
+| audit sink (`audit.sink`) | sink callback throws | trail flagged `degraded`, calls continue (best-effort) | `audit.failClosed: true` → calls refused **before gate 1** with `AUDIT_UNAVAILABLE`; the refusal record probes the sink, so one successful write restores service automatically |
+
+`vark explain ISOLATION_UNAVAILABLE` / `vark explain AUDIT_UNAVAILABLE`
+print the same semantics with remediation steps.
 
 ### What vark protects against
 
@@ -1451,11 +1672,16 @@ session counters.
 
 ### What vark does **not** do
 
-- It is **not** a sandbox for hostile native code: tool bodies run in-process
-  (`isolation: 'process'`); `'wasm'` isolates are not implemented yet.
+- It is **not** a sandbox for hostile native code: gate-5 `run()` bodies always
+  execute in-process (closures need module scope and `ctx.sandbox` carries live
+  functions). The standalone APIs (`executeInSandbox()`, `executeIsolated()`)
+  run self-contained functions inside a true isolated-vm heap when the
+  optional module is installed, falling back to a restricted `node:vm`
+  context otherwise — and with `allowFallback: false` they refuse instead.
 - It is **not** a semantic shell parser — gate 3 is signature-based (see §4.5).
-- It does **not** validate arguments against the JSON Schema (schema is used
-  for CTP, not runtime validation).
+- Schema validation covers structure, not semantics: arguments are validated
+  against the tool JSON Schema (`schema.validateArgs`, default on) — it does
+  not know that a syntactically valid path is a dangerous one (that is gate 3).
 - It does **not** make an *authorised* call safe: a tool that may write
   `./workspace/*` can still destroy everything inside that grant.
 - It does **not** persist audit records itself — use `audit.sink`.
@@ -1524,10 +1750,11 @@ that cannot cross an isolate boundary; configuring the runtime with
 this. Nothing degrades silently.
 
 **Is `vark` published to npm?**
-Yes — `@luveo-tech/vark` and `@luveo-tech/vark-mcp` are on npm (0.1.0 /
-0.1.1 published; this release is `0.2.0-beta.2`, a prerelease of the 0.2.0
-line pending evaluation sign-off). Inside this monorepo the packages
-are consumed via `workspace:*`.
+Yes — `@luveo-tech/vark` and `@luveo-tech/vark-mcp` are on npm: the stable
+line sits at `0.1.3` under the `latest` dist-tag, and this release is
+`0.2.0-beta.3` under `beta`, a prerelease of the 0.2.0 line pending
+evaluation sign-off. Inside this monorepo the packages are consumed via
+`workspace:*`.
 
 ---
 

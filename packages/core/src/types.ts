@@ -5,7 +5,10 @@
  * result of a guarded execution.
  */
 
+import type { AdaptiveRiskConfig } from './adaptive-risk.js';
+import type { BreakGlassConfig } from './break-glass.js';
 import type { HitlGate } from './gates/hitl-gate.js';
+import type { StateStore } from './state-store.js';
 
 /** Isolation backend used to run tool bodies. */
 export type IsolationMode = 'process' | 'wasm' | 'mock';
@@ -26,6 +29,9 @@ export interface CapabilityConfig {
    * `ctx.sandbox.fetch` always refuses cloud-metadata endpoints, embedded
    * credentials, and non-http(s) schemes; loopback/RFC1918/link-local
    * targets are refused too unless `allowPrivate` is set (local-dev APIs).
+   * Transport-level `VarkConfig.proxy` (corporate forward proxy) is
+   * orthogonal: it changes *how* a permitted request travels, never
+   * *whether* it is allowed.
    */
   network?: boolean | {
     allowedHosts?: string[];
@@ -110,6 +116,12 @@ export interface AnomalyGuardConfig {
   /** Sessions kept in memory (least-recently-used evicted). @default 1_000 */
   maxSessions?: number;
   /**
+   * Where per-session state lives. Defaults to in-process memory; plug a
+   * shared store (e.g. `RedisStateStore`) so loop/velocity/budget limits
+   * hold across N replicas of the same deployment.
+   */
+  store?: StateStore;
+  /**
    * Idle-session TTL in ms. Sessions idle longer than this are dropped by
    * `sweepExpired()` (halted/frozen sessions are retained). @default 0 (off)
    */
@@ -132,6 +144,14 @@ export interface AuditLoggerConfig {
   maxEntries?: number;
   /** Called with every appended entry (persist / ship to a SIEM). */
   sink?: (entry: AuditEntry) => void;
+  /**
+   * Fail closed when the trail cannot be persisted: a sink that throws marks
+   * the logger `degraded`, and while degraded the runtime refuses new calls
+   * with `AUDIT_UNAVAILABLE` before gate 1 — no execution without a durable
+   * record. The refusal record itself probes the sink, so one successful
+   * write restores service automatically. Default false (best-effort).
+   */
+  failClosed?: boolean;
   /** @default true */
   enabled?: boolean;
 }
@@ -196,6 +216,29 @@ export interface HitlRuntimeConfig {
   timeoutMs?: number;
 }
 
+/**
+ * Corporate forward-proxy transport for `ctx.sandbox.fetch`.
+ * All fields optional — unset means "honour the standard
+ * `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` environment variables".
+ */
+export interface ProxyConfig {
+  /**
+   * Explicit forward proxy, e.g. `http://user:pass@proxy.corp:3128`.
+   * Scheme-less values default to `http://`. Wins over proxy env vars.
+   * Credentials travel as `Proxy-Authorization` (Basic), never in the URL.
+   */
+  url?: string;
+  /**
+   * Hosts that bypass the proxy: comma-separated string or array.
+   * Entries match an exact host or any subdomain, support `:port`,
+   * `*.` / `.` prefixes, and `*` (bypass everything). Replaces
+   * `NO_PROXY` when set.
+   */
+  noProxy?: string | string[];
+  /** Read proxy settings from the environment. @default true */
+  useEnv?: boolean;
+}
+
 /** Top-level runtime configuration. */
 export interface VarkConfig {
   /**
@@ -226,9 +269,34 @@ export interface VarkConfig {
    * refuse with `blockedBy: 'HITL_DENIED'`.
    */
   hitl?: HitlRuntimeConfig;
+  /**
+   * Adaptive per-tool risk scoring: refusals raise a tool's score, clean
+   * runs relax it, and (with `risk.escalateTier` + a `hitl` gate) an
+   * elevated tool pauses for approval even when unmapped.
+   */
+  risk?: AdaptiveRiskConfig;
+  /**
+   * Break-glass limits (time-boxed operator override for the HITL and
+   * anomaly gates; detection gates are never bypassed). Every transition
+   * is appended to the audit trail.
+   */
+  breakGlass?: BreakGlassRuntimeConfig;
+  /**
+   * Corporate forward proxy for `ctx.sandbox.fetch`. Unset honours the
+   * standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` environment variables
+   * (curl-compatible); set an object for explicit control; `false` forces
+   * direct egress and ignores proxy environment variables entirely.
+   */
+  proxy?: ProxyConfig | false;
   /** Initial agent session id. @default 'default' */
   sessionId?: string;
 }
+
+/**
+ * Break-glass settings visible in `VarkConfig` — the runtime owns the
+ * `onEvent` audit wiring, so users configure durations only.
+ */
+export type BreakGlassRuntimeConfig = Omit<BreakGlassConfig, 'onEvent'>;
 
 /** A tool exposed to the agent, guarded by vark. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any` defaults are deliberate: `unknown` would break contextual inference for consumers writing `run: (args) => args.path`. Explicit type arguments still narrow.
@@ -263,7 +331,9 @@ export type BlockedBy =
   | 'BUDGET_EXCEEDED'
   | 'DESCRIPTOR_PIN_VIOLATION'
   | 'SESSION_FROZEN'
-  | 'HITL_DENIED';
+  | 'HITL_DENIED'
+  | 'ISOLATION_UNAVAILABLE'
+  | 'AUDIT_UNAVAILABLE';
 
 /** Terminal gate decision recorded in the audit trail. */
 export type GateDecision =
@@ -278,6 +348,8 @@ export type GateDecision =
   | 'DESCRIPTOR_PIN_VIOLATION'
   | 'SESSION_FROZEN'
   | 'HITL_DENIED'
+  | 'ISOLATION_UNAVAILABLE'
+  | 'AUDIT_UNAVAILABLE'
   | 'TIMEOUT'
   | 'EXECUTION_ERROR';
 

@@ -31,6 +31,7 @@ export interface CheckResult {
 export async function runCheck(
   pattern: string,
   config: VarkConfig = {},
+  onResult?: (result: CheckResult) => void,
 ): Promise<CheckResult[]> {
   // Resolve files from pattern
   const files = await resolveFiles(pattern);
@@ -43,13 +44,20 @@ export async function runCheck(
   const registered = new Set<string>();
   const results: CheckResult[] = [];
 
+  // Surface every result the moment it exists — streaming-json consumers
+  // render decisions per payload instead of waiting for the whole batch.
+  const record = (result: CheckResult): void => {
+    results.push(result);
+    onResult?.(result);
+  };
+
   for (const file of files) {
     let payload: unknown;
     try {
       payload = await loadPayload(file);
     } catch (error) {
       // A malformed file fails its own entry — the rest of the batch still runs.
-      results.push({
+      record({
         file,
         tool: 'unknown',
         success: false,
@@ -78,7 +86,7 @@ export async function runCheck(
       });
     }
     const result = await runSingleCheck(runtime, file, payload);
-    results.push(result);
+    record(result);
   }
 
   return results;
@@ -205,7 +213,7 @@ async function runSingleCheck(
 
   // Use the check method for dry-run evaluation
   const checkOptions = identity ? { sessionId: identity } : undefined;
-  const result = runtime.check(tool, args, checkOptions);
+  const result = await runtime.check(tool, args, checkOptions);
 
   if (result.safe) {
     return {
@@ -283,5 +291,7 @@ const VERBOSE_HINTS: Record<string, string> = {
   DESCRIPTOR_PIN_VIOLATION: 're-wrap tools to accept the new descriptor, or investigate the server',
   SESSION_FROZEN: 'review the audit trail, then resetSession() to unfreeze',
   HITL_DENIED: 'approve via the HitlGate or raise hitl.timeoutMs',
+  ISOLATION_UNAVAILABLE: 'install isolated-vm, or set isolationConfig.allowFallback: true to accept advisory execution',
+  AUDIT_UNAVAILABLE: 'restore the audit sink (disk/endpoint); the trail refused until writes succeed',
   EXECUTION_ERROR: 'compare args against the tool schema',
 };

@@ -55,6 +55,35 @@ export {
   createDefaultAuditSink,
 } from './audit-sink.js';
 export type { AuditSink, AuditSinkOptions } from './audit-sink.js';
+export { OtlpAuditExporter, toOtlpLogRecord, DEFAULT_OTLP_LOGS_ENDPOINT } from './otlp-exporter.js';
+export type { OtlpExporterOptions, OtlpLogRecord, OtlpAttribute } from './otlp-exporter.js';
+export { MemoryStateStore } from './state-store.js';
+export type { StateStore, SessionRecord, LoadedSession } from './state-store.js';
+export { RedisStateStore } from './redis-state-store.js';
+export type { RedisStateStoreOptions, RedisEvalClient } from './redis-state-store.js';
+export {
+  signPolicy,
+  verifyPolicy,
+  generatePolicyKeyPair,
+  hashPolicy,
+  policyKeyId,
+  POLICY_SIGNATURE_ALG,
+} from './policy-signature.js';
+export type { PolicySignature, VerifyResult } from './policy-signature.js';
+export { diffPolicy } from './policy-diff.js';
+export type { PolicyDiffEntry } from './policy-diff.js';
+export { AdaptiveRiskAssessor, tierForScore, tierAtLeast } from './adaptive-risk.js';
+export type { AdaptiveRiskConfig, RiskTier, RiskSignal, RiskAssessment } from './adaptive-risk.js';
+export { BreakGlassManager } from './break-glass.js';
+export type {
+  BreakGlassConfig,
+  BreakGlassScope,
+  BreakGlassEventType,
+  BreakGlassEvent,
+  BreakGlassEnableOptions,
+  BreakGlassSession,
+  BreakGlassStatus,
+} from './break-glass.js';
 
 export {
   executeIsolated,
@@ -100,6 +129,13 @@ export type { AnomalySessionStats, AnomalyVerdict, AnomalyCause } from './anomal
 
 export { AuditLogger, GENESIS_HASH, stableStringify } from './audit-logger.js';
 export type { AuditAppendInput, AuditVerifyResult } from './audit-logger.js';
+export { verifyAuditChain, createAuditAnchor, checkAuditAnchors } from './audit-anchor.js';
+export type {
+  AuditAnchor,
+  AnchorCheckResult,
+  AnchorCreateResult,
+  ChainVerifyResult,
+} from './audit-anchor.js';
 
 export {
   DEFAULT_MAX_EXECUTION_MS,
@@ -113,6 +149,9 @@ export {
   withTimeout,
 } from './sandbox.js';
 
+export { proxiedFetch, resolveProxyFor, matchesNoProxy } from './proxy.js';
+export type { ResolvedProxy } from './proxy.js';
+
 export {
   CapabilityViolationError,
   CircuitBreakerError,
@@ -125,6 +164,7 @@ export type {
   AuditEntry,
   AuditLoggerConfig,
   BlockedBy,
+  BreakGlassRuntimeConfig,
   CapabilityConfig,
   CircuitBreakerConfig,
   DlpConfig,
@@ -136,6 +176,7 @@ export type {
   IndirectInjectionConfig,
   InspectionResult,
   IsolationMode,
+  ProxyConfig,
   SchemaValidationConfig,
   ToolDefinition,
   ToolExecutionResult,

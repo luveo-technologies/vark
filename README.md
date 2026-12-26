@@ -1,9 +1,10 @@
 # vark
 
-> ⚠️ **Under active development — v0.2.0-beta.2.** This project is functional but
+> ⚠️ **Under active development — v0.2.0-beta.3.** This project is functional but
 > pre-release: expect bugs, sharp edges, and breaking changes between
 > versions. Do not rely on it as your sole security boundary in production
-> yet. Found something? Report it — see `SECURITY.md`.
+> yet. Found something? Report it — see
+> [`SECURITY.md`](https://github.com/luveo-technologies/vark/blob/main/SECURITY.md).
 
 **Zero-trust security runtime and firewall for AI agent tool calls.**
 
@@ -88,7 +89,7 @@ gapped machine — without publishing to npm:
 
 ```bash
 pnpm build            # dist/ must exist in both packages
-pnpm pack:local       # → local-pack/*.tgz, workspace:* deps rewritten to 0.2.0-beta.2
+pnpm pack:local       # → local-pack/*.tgz, workspace:* deps rewritten to 0.2.0-beta.3
 ```
 
 Then in any consumer project, install **both** tarballs in one command so
@@ -96,8 +97,8 @@ npm resolves the MCP adapter's `@luveo-tech/vark` dependency from the local
 core tarball instead of the registry:
 
 ```bash
-npm install ../Vark/local-pack/luveo-tech-vark-0.2.0-beta.2.tgz \
-            ../Vark/local-pack/luveo-tech-vark-mcp-0.2.0-beta.2.tgz
+npm install ../Vark/local-pack/luveo-tech-vark-0.2.0-beta.3.tgz \
+            ../Vark/local-pack/luveo-tech-vark-mcp-0.2.0-beta.3.tgz
 ```
 
 (Inside this monorepo no packing is needed — `pnpm install` links the
@@ -164,7 +165,7 @@ interface ToolExecutionResult<T> {
   blockedBy?: 'CIRCUIT_BREAKER' | 'CAPABILITY_VIOLATION' | 'TIMEOUT' | 'EXECUTION_ERROR'
            | 'DLP_REDACTED' | 'INDIRECT_INJECTION' | 'LOOP_BLOCKED'
            | 'VELOCITY_EXCEEDED' | 'BUDGET_EXCEEDED' | 'DESCRIPTOR_PIN_VIOLATION'
-           | 'SESSION_FROZEN' | 'HITL_DENIED';
+           | 'SESSION_FROZEN' | 'HITL_DENIED' | 'ISOLATION_UNAVAILABLE' | 'AUDIT_UNAVAILABLE';
   executionTimeMs: number;
   sessionId?: string;             // agent session that produced the call
   inputRedactions?: number;       // secrets stripped before run()
@@ -224,8 +225,8 @@ them with `mode: 'block'`.
 new VarkRuntime({ anomaly: { maxIdenticalCalls: 3, maxCallsPerMinute: 30 } });
 
 await runtime.execute('read_file', { path: './a.json' }, { sessionId: 'agent-7' });
-runtime.anomaly.stats('agent-7');       // totalCalls, callsInWindow, tokens, halted
-runtime.resetSession('agent-7');
+await runtime.anomaly.stats('agent-7');   // totalCalls, callsInWindow, tokens, halted
+await runtime.resetSession('agent-7');
 ```
 
 Loop violations refuse only that call; velocity and budget violations **halt
@@ -248,7 +249,8 @@ Each record carries `seq`, ISO timestamp, session, tool, `decision`
 (`ALLOWED` · `CIRCUIT_BREAKER` · `CAPABILITY_VIOLATION` · `DLP_REDACTED` ·
 `INDIRECT_INJECTION` · `LOOP_BLOCKED` · `VELOCITY_EXCEEDED` ·
 `BUDGET_EXCEEDED` · `DESCRIPTOR_PIN_VIOLATION` · `SESSION_FROZEN` ·
-`HITL_DENIED` · `TIMEOUT` · `EXECUTION_ERROR`),
+`HITL_DENIED` · `ISOLATION_UNAVAILABLE` · `AUDIT_UNAVAILABLE` · `TIMEOUT` ·
+`EXECUTION_ERROR`),
 sanitised inputs, redaction counters, `executionTimeMs`, `inspectionMs`
 (circuit-breaker latency), CTP `tokensSaved` and `prevHash`/`hash`.
 
