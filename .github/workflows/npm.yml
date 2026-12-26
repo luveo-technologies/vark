@@ -3,25 +3,43 @@ name: CI and npm publish
 on:
   push:
     branches: [main, beta]
-  pull_request:
-    branches: [main, beta]
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Commit, tag, or branch to test and publish
+        required: true
+        default: main
+        type: string
+      dist_tag:
+        description: npm dist-tag for this publication
+        required: true
+        default: beta
+        type: choice
+        options:
+          - beta
+          - latest
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.source_ref }}
   cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
+      # Keep the macOS jobs from all waiting for runners at once.
+      max-parallel: 3
       matrix:
         node-version: [20, 22, 24]
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -43,6 +61,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: github/codeql-action/init@v4.39.7
         with:
           languages: typescript
@@ -52,6 +72,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -68,6 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -83,7 +107,7 @@ jobs:
 
   publish:
     needs: [test, codeql, sbom, package]
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -91,6 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
@@ -103,7 +128,21 @@ jobs:
       - name: Publish both packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_DIST_TAG: ${{ github.ref_name == 'beta' && 'beta' || 'latest' }}
+          NPM_DIST_TAG: ${{ inputs.dist_tag || (github.ref_name == 'beta' && 'beta' || 'latest') }}
         run: |
-          pnpm --filter @luveo-tech/vark publish --provenance --access public --no-git-checks --tag "$NPM_DIST_TAG"
-          pnpm --filter @luveo-tech/vark-mcp publish --provenance --access public --no-git-checks --tag "$NPM_DIST_TAG"
+          set -euo pipefail
+
+          publish_package() {
+            package_dir="$1"
+            package_name="$(node -p "require('./${package_dir}/package.json').name")"
+            package_version="$(node -p "require('./${package_dir}/package.json').version")"
+            if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
+              echo "${package_name}@${package_version} is already published; setting dist-tag ${NPM_DIST_TAG}"
+              npm dist-tag add "${package_name}@${package_version}" "$NPM_DIST_TAG"
+            else
+              pnpm --filter "$package_name" publish --provenance --access public --no-git-checks --tag "$NPM_DIST_TAG"
+            fi
+          }
+
+          publish_package packages/core
+          publish_package packages/mcp
