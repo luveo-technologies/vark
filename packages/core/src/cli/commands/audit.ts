@@ -460,6 +460,18 @@ export async function runTail(logPath: string, options: TailOptions = {}): Promi
 /** Export formats for `vark audit export`. */
 export type ExportFormat = 'json' | 'csv' | 'html' | 'ndjson';
 
+/** Escape untrusted audit values before placing them in an HTML report. */
+function escapeHtml(value: unknown): string {
+  const entities: Record<string, string> = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  };
+  return String(value ?? '').replace(/[&<>"']/g, (character) => entities[character] ?? character);
+}
+
 /** Minimal CSV escaping: quote fields containing commas, quotes or newlines. */
 function csvCell(value: unknown): string {
   const text = value === undefined || value === null ? '' : String(value);
@@ -500,11 +512,24 @@ export function exportAudit(entries: AuditEntry[], format: ExportFormat): string
     );
     return [header, ...rows].join('\n');
   }
-  // html — single-file styled report
+  // html — single-file styled report. Every dynamic cell is escaped: audit
+  // entries can contain arbitrary tool output and must not become markup.
   const rows = entries
     .map((e) => {
       const cls = e.decision === 'ALLOWED' ? 'ok' : 'bad';
-      return `<tr class="${cls}"><td>${e.seq}</td><td>${e.timestamp}</td><td>${e.sessionId}</td><td>${e.tool}</td><td>${e.decision}</td><td>${e.blockedBy ?? ''}</td><td>${e.executionTimeMs}</td><td>${(e.reason ?? '').slice(0, 120)}</td></tr>`;
+      const cells = [
+        e.seq,
+        e.timestamp,
+        e.sessionId,
+        e.tool,
+        e.decision,
+        e.blockedBy ?? '',
+        e.executionTimeMs,
+        (e.reason ?? '').slice(0, 120),
+      ]
+        .map((value) => `<td>${escapeHtml(value)}</td>`)
+        .join('');
+      return `<tr class="${cls}">${cells}</tr>`;
     })
     .join('\n');
   return `<!doctype html><html><head><meta charset="utf8"><title>vark audit report</title><style>body{font-family:monospace;background:#0b0e14;color:#c9d1d9;padding:2em}table{border-collapse:collapse;width:100%}td,th{border:1px solid #30363d;padding:4px 8px;font-size:12px}.ok td:nth-child(5){color:#3fb950}.bad td:nth-child(5){color:#f85149}h1{font-size:18px}</style></head><body><h1>🛡 vark audit report — ${entries.length} records</h1><table><tr><th>seq</th><th>time</th><th>session</th><th>tool</th><th>decision</th><th>gate</th><th>ms</th><th>reason</th></tr>${rows}</table></body></html>`;
