@@ -34,7 +34,10 @@ export interface PiiScanResult {
 export interface PiiConfig {
   /** Salt for deterministic token generation. @default random per session */
   salt?: string;
-  /** Custom PII patterns. */
+  /**
+   * Custom PII patterns. Patterns are scanned globally whether or not they
+   * have the `g` flag, and their caller-owned `lastIndex` is left unchanged.
+   */
   customPatterns?: Array<{ type: PiiType; pattern: RegExp }>;
 }
 
@@ -72,8 +75,15 @@ export class PiiAnonymizer {
     // Collect matches without creating tokens yet. Overlapping matches are
     // resolved below so replacements never use stale offsets.
     for (const { type, pattern } of allPatterns) {
-      pattern.lastIndex = 0;
-      for (const match of text.matchAll(pattern)) {
+      // matchAll requires a global regex. Clone instead of changing the
+      // caller's regex so custom patterns work with either flag set and
+      // repeated scans start from the same position.
+      const flags = pattern.global ? pattern.flags : `${pattern.flags}g`;
+      // The pattern is intentionally caller-supplied; cloning is required to
+      // add global scanning without changing the caller's regex state.
+      // eslint-disable-next-line security/detect-non-literal-regexp
+      const scanningPattern = new RegExp(pattern.source, flags);
+      for (const match of text.matchAll(scanningPattern)) {
         const value = match[0];
         if (value.length === 0) continue;
         const start = match.index ?? 0;
