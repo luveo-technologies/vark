@@ -16,6 +16,16 @@
   ],
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luveo-technologies/vark.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://github.com/luveo-technologies/vark#readme",
+  "bugs": "https://github.com/luveo-technologies/vark/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
