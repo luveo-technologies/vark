@@ -159,7 +159,8 @@ loud `⚠ ALERT` line for every security refusal as it streams in (and, with
 Export the trail: pretty JSON, newline-delimited JSON (one record per line —
 streaming-friendly), full-field CSV (decision, reason, findings, prevHash,
 sanitizedInputs, untruncated hashes), or a single-file styled HTML report.
-`[log]` defaults to `$VARK_AUDIT_PATH`.
+HTML reports escape all audit fields so untrusted log content cannot inject
+markup or scripts. `[log]` defaults to `$VARK_AUDIT_PATH`.
 
 ### `vark policy test <policy> [--output-format <format>] [--key <pub>] [--require-signature] [--skip-signature]`
 
