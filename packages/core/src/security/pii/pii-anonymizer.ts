@@ -38,6 +38,8 @@ export interface PiiConfig {
   customPatterns?: Array<{ type: PiiType; pattern: RegExp }>;
 }
 
+type PiiCandidate = Omit<PiiMatch, 'token'> & { order: number };
+
 const PII_PATTERNS: Array<{ type: PiiType; pattern: RegExp }> = [
   { type: 'email', pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
   { type: 'ssn', pattern: /\b\d{3}-\d{2}-\d{4}\b/g },
@@ -65,23 +67,54 @@ export class PiiAnonymizer {
   /** Anonymize PII in text, replacing with deterministic session tokens. */
   anonymize(text: string): PiiScanResult {
     const allPatterns = [...PII_PATTERNS, ...this.#customPatterns];
-    const matches: PiiMatch[] = [];
-    const tokenMap = new Map<string, string>();
+    const candidates: PiiCandidate[] = [];
 
-    // Collect all matches first, then replace from end to start to preserve indices.
+    // Collect matches without creating tokens yet. Overlapping matches are
+    // resolved below so replacements never use stale offsets.
     for (const { type, pattern } of allPatterns) {
       pattern.lastIndex = 0;
       for (const match of text.matchAll(pattern)) {
         const value = match[0];
+        if (value.length === 0) continue;
         const start = match.index ?? 0;
-        const token = this.#getOrCreateToken(value);
-        matches.push({ type, start, end: start + value.length, value, token });
-        tokenMap.set(token, value);
+        candidates.push({ type, start, end: start + value.length, value, order: candidates.length });
       }
     }
 
-    // Sort by start position descending so replacements don't shift indices.
-    matches.sort((a, b) => b.start - a.start);
+    // Prefer the longest match when patterns overlap. Pattern order breaks
+    // ties, keeping behavior deterministic for custom scanners.
+    const byPriority = [...candidates].sort(
+      (a, b) =>
+        b.end - b.start - (a.end - a.start) || a.start - b.start || a.order - b.order,
+    );
+    const occupied: Array<[number, number]> = [];
+    const selected: PiiCandidate[] = [];
+    for (const candidate of byPriority) {
+      const overlaps = occupied.some(
+        ([from, to]) => candidate.start < to && candidate.end > from,
+      );
+      if (overlaps) continue;
+      occupied.push([candidate.start, candidate.end]);
+      selected.push(candidate);
+    }
+
+    // Preserve pattern order for token assignment, then replace from the end
+    // so each replacement uses offsets from the original input.
+    selected.sort((a, b) => a.order - b.order);
+    const matches: PiiMatch[] = [];
+    const tokenMap = new Map<string, string>();
+    for (const candidate of selected) {
+      const token = this.#getOrCreateToken(candidate.value);
+      matches.push({
+        type: candidate.type,
+        start: candidate.start,
+        end: candidate.end,
+        value: candidate.value,
+        token,
+      });
+      tokenMap.set(token, candidate.value);
+    }
+    matches.sort((a, b) => b.start - a.start || b.end - a.end);
 
     let anonymized = text;
     for (const match of matches) {
